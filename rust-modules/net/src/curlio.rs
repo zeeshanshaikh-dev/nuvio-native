@@ -1414,10 +1414,10 @@ impl<A: UrlAuthorizer> CurlSource<A> {
                     let mut list: *mut crate::net::curl_slist = std::ptr::null_mut();
                     for line in extra {
                         if let Ok(c) = CString::new(line) {
-                            let next = unsafe { crate::net::curl_slist_append(list, c.as_ptr()) };
+                            let next = crate::net::curl_slist_append(list, c.as_ptr());
                             if next.is_null() {
                                 if !list.is_null() {
-                                    unsafe { crate::net::curl_slist_free_all(list) };
+                                    crate::net::curl_slist_free_all(list);
                                 }
                                 list = std::ptr::null_mut();
                                 break;
