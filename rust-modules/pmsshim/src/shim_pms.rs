@@ -6476,11 +6476,41 @@ impl Shim {
         cached.or_else(|| self.tmdb_synthetic_row(rk))
     }
 
+fn register_stream_proxy_headers(stream: &Stream, url: &str) {
+    let Some(req) = stream
+        .behavior_hints
+        .proxy_headers
+        .as_ref()
+        .and_then(|v| v.get("request"))
+        .and_then(|v| v.as_object())
+    else {
+        return;
+    };
+    let mut headers = Vec::new();
+    for (k, v) in req {
+        let Some(val) = v.as_str() else { continue };
+        let k = k.trim();
+        let val = val.trim();
+        if !k.is_empty()
+            && !k.contains('\r')
+            && !k.contains('\n')
+            && !val.contains('\r')
+            && !val.contains('\n')
+        {
+            headers.push(format!("{k}: {val}"));
+        }
+    }
+    if !headers.is_empty() {
+        plx_net::range_io::register_proxy_headers(url, headers);
+    }
+}
+
     /// The URL to open for a ranked stream: itself, or — for a torrent marker — a URL the streaming
     /// engine serves (season/episode let it pick the file in a season pack). The in-process C engine
     /// (`libsbengine.so`) is the only streaming engine; there is no Node `server.js` fallback.
     fn open_url(&self, rk: i64, stream: &Stream, url: &str) -> Option<String> {
         if !url.starts_with(shim_media::TORRENT_SCHEME) {
+            Self::register_stream_proxy_headers(stream, url);
             return Some(url.to_string());
         }
         if let Some(u) = self.cached_open_url(rk, url) {
@@ -6884,6 +6914,7 @@ impl Shim {
                     if !url.starts_with(shim_media::TORRENT_SCHEME)
                         && self.probes.cached_for(&c.url, c.stream.file_idx, &url).is_none()
                     {
+                        Self::register_stream_proxy_headers(&c.stream, &url);
                         let marker = c.url.clone();
                         let idx = c.stream.file_idx;
                         if let Some(me) = self.me.get().and_then(std::sync::Weak::upgrade) {

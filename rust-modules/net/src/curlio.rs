@@ -156,7 +156,7 @@
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_long, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use plx_base::checkpoint::{self, Checkpoint, NoCheckpoint, Pacer};
 use crate::net::origin::{Origin, Scheme};
@@ -225,6 +225,7 @@ const CURLOPT_RANGE: c_int = 10007;
 const CURLOPT_WRITEFUNCTION: c_int = 20011;
 const CURLOPT_LOW_SPEED_LIMIT: c_int = 19;
 const CURLOPT_LOW_SPEED_TIME: c_int = 20;
+const CURLOPT_HTTPHEADER: c_int = 10023;
 const CURLOPT_HEADERDATA: c_int = 10029;
 const CURLOPT_NOPROGRESS: c_int = 43;
 const CURLOPT_FOLLOWLOCATION: c_int = 52;
@@ -906,6 +907,7 @@ pub struct CurlSource<A: UrlAuthorizer> {
     /// `stop`'s catastrophic path (freeing it under a handle libcurl may still reference would be
     /// a use-after-free, which is the one thing that path exists to avoid).
     resolve: *mut crate::net::curl_slist,
+    http_headers: *mut crate::net::curl_slist,
     xfer: Box<Xfer>,
     abort: Arc<Abort>,
     /// Byte offset of the next byte [`CurlSource::read`] will deliver.
@@ -1118,6 +1120,7 @@ impl<A: UrlAuthorizer> CurlSource<A> {
             roots_path: None,
             resolve_entry,
             resolve: std::ptr::null_mut(),
+            http_headers: std::ptr::null_mut(),
             xfer: Box::new(Xfer::new()),
             abort: Arc::clone(&abort),
             off: 0,
@@ -1405,6 +1408,33 @@ impl<A: UrlAuthorizer> CurlSource<A> {
             // The process's one name, installed at boot; none in a host test that never booted,
             // where libcurl then sends none either.
             crate::net::apply_user_agent(easy);
+            if let Ok(hop_str) = self.hop_url.to_str() {
+                let extra = proxy_headers_for(hop_str);
+                if !extra.is_empty() {
+                    let mut list: *mut crate::net::curl_slist = std::ptr::null_mut();
+                    for line in extra {
+                        if let Ok(c) = CString::new(line) {
+                            let next = unsafe { crate::net::curl_slist_append(list, c.as_ptr()) };
+                            if next.is_null() {
+                                if !list.is_null() {
+                                    unsafe { crate::net::curl_slist_free_all(list) };
+                                }
+                                list = std::ptr::null_mut();
+                                break;
+                            }
+                            list = next;
+                        }
+                    }
+                    if !list.is_null() {
+                        self.http_headers = list;
+                        crate::net::curl_easy_setopt_ptr(
+                            easy,
+                            CURLOPT_HTTPHEADER,
+                            list as *const c_void,
+                        );
+                    }
+                }
+            }
             if let Some(r) = &self.range {
                 crate::net::curl_easy_setopt_ptr(easy, CURLOPT_RANGE, r.as_ptr() as *const c_void);
             }
@@ -1878,6 +1908,10 @@ impl<A: UrlAuthorizer> CurlSource<A> {
         if !self.resolve.is_null() {
             unsafe { crate::net::curl_slist_free_all(self.resolve) };
             self.resolve = std::ptr::null_mut();
+        }
+        if !self.http_headers.is_null() {
+            unsafe { crate::net::curl_slist_free_all(self.http_headers) };
+            self.http_headers = std::ptr::null_mut();
         }
     }
 
@@ -2487,6 +2521,43 @@ fn next_hop(original: &str, current: &str, status: c_int, location: &str, hop: u
         return Err(OpenErr::Transport(CURLE_UNSUPPORTED_PROTOCOL));
     }
     Ok(next)
+}
+
+const MAX_PROXY_HEADER_ENTRIES: usize = 256;
+
+static PROXY_HEADERS: OnceLock<Mutex<Vec<(String, Vec<String>)>>> = OnceLock::new();
+
+fn proxy_headers_store() -> &'static Mutex<Vec<(String, Vec<String>)>> {
+    PROXY_HEADERS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Register per-URL request headers (from Stremio `behaviorHints.proxyHeaders.request`) so both
+/// `nuvio-probe` and playback attach them only when opening `url`.
+pub fn register_proxy_headers(url: &str, headers: Vec<String>) {
+    if url.is_empty() || headers.is_empty() {
+        return;
+    }
+    let mut guard = proxy_headers_store().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pos) = guard.iter().position(|(u, _)| u == url) {
+        guard.remove(pos);
+    }
+    if guard.len() >= MAX_PROXY_HEADER_ENTRIES {
+        guard.remove(0);
+    }
+    guard.push((url.to_string(), headers));
+}
+
+fn proxy_headers_for(url: &str) -> Vec<String> {
+    if url.is_empty() {
+        return Vec::new();
+    }
+    let guard = proxy_headers_store().lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .iter()
+        .rev()
+        .find(|(u, _)| u == url)
+        .map(|(_, h)| h.clone())
+        .unwrap_or_default()
 }
 
 /// How a hop is written in the event log: its origin and its path, never its query (which is where a
