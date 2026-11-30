@@ -2531,31 +2531,50 @@ fn proxy_headers_store() -> &'static Mutex<Vec<(String, Vec<String>)>> {
     PROXY_HEADERS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+fn normalize_proxy_url(url: &str) -> String {
+    if let Some(rest) = url.strip_prefix("https://") {
+        if let Some((auth, tail)) = rest.split_once('/') {
+            if let Some(host) = auth.strip_suffix(":443") {
+                return format!("https://{host}/{tail}");
+            }
+        }
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        if let Some((auth, tail)) = rest.split_once('/') {
+            if let Some(host) = auth.strip_suffix(":80") {
+                return format!("http://{host}/{tail}");
+            }
+        }
+    }
+    url.to_string()
+}
+
 /// Register per-URL request headers (from Stremio `behaviorHints.proxyHeaders.request`) so both
 /// `nuvio-probe` and playback attach them only when opening `url`.
 pub fn register_proxy_headers(url: &str, headers: Vec<String>) {
     if url.is_empty() || headers.is_empty() {
         return;
     }
+    let key = normalize_proxy_url(url);
     let mut guard = proxy_headers_store().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(pos) = guard.iter().position(|(u, _)| u == url) {
+    if let Some(pos) = guard.iter().position(|(u, _)| u == &key) {
         guard.remove(pos);
     }
     if guard.len() >= MAX_PROXY_HEADER_ENTRIES {
         guard.remove(0);
     }
-    guard.push((url.to_string(), headers));
+    guard.push((key, headers));
 }
 
 fn proxy_headers_for(url: &str) -> Vec<String> {
     if url.is_empty() {
         return Vec::new();
     }
+    let key = normalize_proxy_url(url);
     let guard = proxy_headers_store().lock().unwrap_or_else(|e| e.into_inner());
     guard
         .iter()
         .rev()
-        .find(|(u, _)| u == url)
+        .find(|(u, _)| u == &key)
         .map(|(_, h)| h.clone())
         .unwrap_or_default()
 }
