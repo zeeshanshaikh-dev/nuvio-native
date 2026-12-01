@@ -472,7 +472,7 @@ const CONNECT_TIMEOUT_S: c_long = 15;
 /// curl-side equivalent of `stream.rs`'s 15 s `SO_RCVTIMEO` — without it a server that accepts,
 /// answers headers and then stops sending parks the demuxer forever, which is exactly the
 /// `tools/netcond.py --mode stall` case.
-const LOW_SPEED_TIME_S: c_long = 30;
+const LOW_SPEED_TIME_S: c_long = 10;
 
 /// The ordinary HTTPS media low-speed contract. ABR reserve snapshots may wake earlier, but
 /// retries carry this independent liveness balance instead of renewing it.
@@ -1556,7 +1556,7 @@ impl<A: UrlAuthorizer> CurlSource<A> {
             crate::net::curl_easy_setopt_long(easy, CURLOPT_LOW_SPEED_TIME, LOW_SPEED_TIME_S);
             crate::net::curl_easy_setopt_long(easy, CURLOPT_NOPROGRESS, 1);
             crate::net::curl_easy_setopt_long(easy, CURLOPT_TCP_NODELAY, 1);
-            crate::net::curl_easy_setopt_long(easy, CURLOPT_BUFFERSIZE, 65536);
+            crate::net::curl_easy_setopt_long(easy, CURLOPT_BUFFERSIZE, 524288);
             // A connection libcurl could hand this request is still delivering a cancelled HTTP/2
             // stream's queued bytes (`left_backlog`, `ConnLedger`): dial past it, logged once per busy
             // mark. Not `require_setopt!`:
